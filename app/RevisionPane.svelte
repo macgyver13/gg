@@ -67,7 +67,7 @@
     ).toISOString();
     $: authors = [...new Map(revs.headers.map((h) => [h.author.email, h.author])).values()];
 
-    // conflicts are excluded from line counts - their "hunk" is materialised markers, not a real diff
+    // conflicts are excluded from line counts - their hunks are materialised markers, not a real diff
     $: diffStat = formatDiffStat(revs.changes, revs.changes.length + revs.conflicts.length);
 
     let syntheticChanges = revs.changes
@@ -76,7 +76,7 @@
                 kind: "None",
                 path: conflict.path,
                 has_conflict: true,
-                hunks: [conflict.hunk],
+                hunks: conflict.hunks,
             })),
         )
         .sort((a, b) => a.path.relative_path.localeCompare(b.path.relative_path));

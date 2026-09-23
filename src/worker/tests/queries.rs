@@ -180,7 +180,8 @@ async fn revision_with_conflict() -> Result<()> {
     // The conflict hunks should contain conflict markers (<<<<<<< and >>>>>>>)
     let conflict_lines: String = conflicts
         .iter()
-        .flat_map(|c| &c.hunk.lines.lines)
+        .flat_map(|c| &c.hunks)
+        .flat_map(|h| &h.lines.lines)
         .cloned()
         .collect::<Vec<_>>()
         .join("\n");
@@ -233,6 +234,32 @@ async fn conflicted_paths_are_not_duplicated() -> Result<()> {
     );
 
     Ok(())
+}
+
+#[test]
+fn conflict_hunks_cover_only_conflicted_regions() {
+    let mut content = String::new();
+    for i in 1..=20 {
+        content.push_str(&format!("line {i}\n"));
+        if i == 5 || i == 15 {
+            // marker-like content shorter than the real markers must not split the region
+            content.push_str("<<<<<<<< side #1\nleft\n<<<<<<<\n||||||||\nbase\n========\nright\n>>>>>>>> side #2\n");
+        }
+    }
+
+    let hunks = queries::get_conflict_hunks(3, content.as_bytes(), 8);
+
+    assert_eq!(2, hunks.len());
+    assert_eq!(3, hunks[0].location.to_file.start);
+    assert_eq!(3 + 8 + 3, hunks[0].location.to_file.len);
+    assert_eq!(21, hunks[1].location.to_file.start);
+    assert_eq!(3 + 8 + 3, hunks[1].location.to_file.len);
+    for hunk in &hunks {
+        assert!(hunk.lines.lines.iter().all(|line| line.starts_with(' ')));
+        assert_eq!(hunk.location.from_file.start, hunk.location.to_file.start);
+    }
+    assert_eq!(" line 3\n", hunks[0].lines.lines[0]);
+    assert_eq!(" line 8\n", hunks[0].lines.lines[13]);
 }
 
 /// Test that querying a revision without conflicts returns an empty conflicts list.
@@ -511,7 +538,8 @@ async fn inherited_conflict_persists() -> Result<()> {
     // The conflict markers should still be present
     let conflict_lines: String = conflicts
         .iter()
-        .flat_map(|c| &c.hunk.lines.lines)
+        .flat_map(|c| &c.hunks)
+        .flat_map(|h| &h.lines.lines)
         .cloned()
         .collect::<Vec<_>>()
         .join("\n");

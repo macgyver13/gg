@@ -384,6 +384,9 @@ pub async fn query_revisions(ws: &WorkspaceSession<'_>, set: RevSet) -> Result<R
             .await?
             {
                 MaterializedTreeValue::FileConflict(file) => {
+                    // fixed length so that marker lines can be told apart from marker-like content
+                    let marker_len =
+                        conflicts::choose_materialized_conflict_marker_len(&file.contents);
                     let mut hunk_content = vec![];
                     conflicts::materialize_merge_result(
                         &file.contents,
@@ -391,20 +394,17 @@ pub async fn query_revisions(ws: &WorkspaceSession<'_>, set: RevSet) -> Result<R
                         &mut hunk_content,
                         &ConflictMaterializeOptions {
                             marker_style: ConflictMarkerStyle::Git,
-                            marker_len: None,
+                            marker_len: Some(marker_len),
                             merge: MergeOptions {
                                 hunk_level: FileMergeHunkLevel::Line,
                                 same_change: SameChange::Accept,
                             },
                         },
                     )?;
-                    let mut hunks = get_unified_hunks(3, &hunk_content, &[])?;
-                    if let Some(hunk) = hunks.pop() {
-                        conflicts.push(RevConflict {
-                            path: ws.format_path(path)?,
-                            hunk,
-                        });
-                    }
+                    conflicts.push(RevConflict {
+                        path: ws.format_path(path)?,
+                        hunks: get_conflict_hunks(3, &hunk_content, marker_len),
+                    });
                 }
                 _ => {
                     log::warn!("nonresolved tree entry did not materialise as conflict");
@@ -518,6 +518,62 @@ async fn format_tree_changes(
         });
     }
     Ok(())
+}
+
+/// one context-only hunk per conflicted region of a materialised file
+pub(crate) fn get_conflict_hunks(
+    num_context_lines: usize,
+    content: &[u8],
+    marker_len: usize,
+) -> Vec<ChangeHunk> {
+    let is_marker = |line: &[u8], c: u8| {
+        line.len() >= marker_len
+            && line[..marker_len].iter().all(|b| *b == c)
+            && line
+                .get(marker_len)
+                .is_none_or(|b| matches!(b, b' ' | b'\r' | b'\n'))
+    };
+
+    let lines: Vec<&[u8]> = content.split_inclusive(|b| *b == b'\n').collect();
+
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    let mut conflict_start = None;
+    for (index, line) in lines.iter().enumerate() {
+        if is_marker(line, b'<') {
+            conflict_start = Some(index);
+        } else if is_marker(line, b'>')
+            && let Some(start) = conflict_start.take()
+        {
+            let start = start.saturating_sub(num_context_lines);
+            let end = (index + 1 + num_context_lines).min(lines.len());
+            match ranges.last_mut() {
+                Some(last) if start <= last.end => last.end = end,
+                _ => ranges.push(start..end),
+            }
+        }
+    }
+
+    ranges
+        .into_iter()
+        .map(|range| {
+            let location = ChangeRange {
+                start: range.start + 1,
+                len: range.len(),
+            };
+            ChangeHunk {
+                location: ChangeLocation {
+                    from_file: location.clone(),
+                    to_file: location,
+                },
+                lines: MultilineString {
+                    lines: lines[range]
+                        .iter()
+                        .map(|line| format!(" {}", String::from_utf8_lossy(line)))
+                        .collect(),
+                },
+            }
+        })
+        .collect()
 }
 
 async fn get_value_hunks(
